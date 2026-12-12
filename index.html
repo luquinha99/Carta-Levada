@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carta Levada</title>
+<style>
+:root{--ink:#1b2a41;--paper:#f6f7fa;--stamp:#d99a00;--me:#dbe7ff;--line:#d9dde6}
+@media(prefers-color-scheme:dark){:root{--ink:#e8ecf4;--paper:#0f1623;--me:#23375c;--line:#26324a}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font:16px system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+button{font:inherit;border:0;border-radius:8px;padding:10px 14px;background:var(--ink);color:var(--paper);cursor:pointer}
+button.l{background:none;color:inherit;padding:8px}
+input{font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;width:100%}
+[hidden]{display:none!important}
+#login{max-width:340px;margin:0 auto;padding:18vh 20px 20px;display:grid;gap:10px}
+#login h1{margin:0 0 6px;font-size:30px;border-bottom:4px solid var(--stamp);display:inline-block;justify-self:start}
+#err{color:#c0392b;min-height:1.2em;margin:0}
+#app{height:100%;display:flex}
+#list,#chat{display:flex;flex-direction:column;height:100%;min-width:0}
+#list{width:100%;border-right:1px solid var(--line)}
+#chat{width:100%;display:none}
+body.open #list{display:none}
+body.open #chat{display:flex}
+@media(min-width:800px){#list{width:340px;flex:none}#chat{display:flex;flex:1}body.open #list{display:flex}.back{display:none}}
+header{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
+header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rows{flex:1;overflow:auto}
+.row{padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.row small{display:block;opacity:.65;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--stamp);margin-right:6px}
+#msgs{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:80%;padding:8px 11px;border-radius:12px;border:1px solid var(--line);overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--me);border-color:transparent}
+.m small{display:block;opacity:.6;font-size:12px}
+.m img,.m video{max-width:100%;border-radius:8px;display:block;margin-top:4px}
+.m a{color:inherit}
+form{display:flex;gap:6px;padding:8px;border-top:1px solid var(--line)}
+.empty{margin:auto;opacity:.6;text-align:center;padding:20px}
+</style>
+</head>
+<body>
+<div id="login">
+  <h1>Carta Levada</h1>
+  <input id="u" placeholder="Nome de usuário" autocapitalize="none" autocomplete="username">
+  <input id="p" type="password" placeholder="Senha" autocomplete="current-password">
+  <p id="err"></p>
+  <button onclick="auth('login')">Entrar</button>
+  <button class="l" onclick="auth('register')">Criar conta nova</button>
+</div>
+<div id="app" hidden>
+  <section id="list">
+    <header><b id="who"></b><button class="l" onclick="addContact()">+ Contato</button><button class="l" onclick="newGroup()">+ Grupo</button><button class="l" onclick="logout()">Sair</button></header>
+    <div id="rows"></div>
+  </section>
+  <section id="chat">
+    <header><button class="l back" onclick="closeChat()">←</button><b id="title">Carta Levada</b></header>
+    <div id="msgs"><p class="empty">Escolha uma conversa ou adicione um contato.</p></div>
+    <form id="f" hidden>
+      <button type="button" class="l" onclick="$('#file').click()">📎</button>
+      <input id="file" type="file" hidden>
+      <input id="txt" placeholder="Mensagem" autocomplete="off">
+      <button>Enviar</button>
+    </form>
+  </section>
+</div>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const E = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+let S, st = { me: '', chats: [], contacts: [], online: [] }, cur = null;
+
+async function auth(kind) {
+  const r = await fetch('/api/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('#u').value, pass: $('#p').value }) });
+  const j = await r.json();
+  if (!r.ok) return $('#err').textContent = j.error;
+  localStorage.setItem('tk', j.token); start(j.token);
+}
+function logout() { localStorage.removeItem('tk'); location.reload(); }
+function start(tk) {
+  S = io({ auth: { token: tk } });
+  S.on('connect_error', e => { if (e.message === 'auth') logout(); });
+  S.on('connect', () => { $('#login').hidden = true; $('#app').hidden = false; load(); });
+  S.on('refresh', load);
+  S.on('presence', o => { st.online = o; draw(); });
+  S.on('msg', ({ chat, m }) => {
+    const c = st.chats.find(x => x.id === chat);
+    if (c) { c.msgs.push(m); draw(); if (cur === chat) drawMsgs(); }
+  });
+}
+function load() { S.emit('init', r => { st = r; $('#who').textContent = r.me; draw(); if (cur) drawMsgs(); }); }
+const other = c => c.members.find(m => m !== st.me);
+const title = c => c.group ? c.name : other(c);
+function draw() {
+  const rows = $('#rows'); rows.textContent = '';
+  const last = c => c.msgs.length ? c.msgs[c.msgs.length - 1].t : 0;
+  [...st.chats].sort((a, b) => last(b) - last(a)).forEach(c => {
+    const r = E('div', 'row'), l = c.msgs[c.msgs.length - 1];
+    const t = E('div'); if (!c.group && st.online.includes(other(c))) t.append(E('span', 'dot'));
+    t.append(title(c)); r.append(t, E('small', '', l ? (l.text || '📎 ' + l.file.name) : 'Sem mensagens'));
+    r.onclick = () => openChat(c.id); rows.append(r);
+  });
+  if (!st.chats.length) rows.append(E('p', 'empty', 'Toque em "+ Contato" e digite o nome de usuário de um amigo.'));
+}
+function openChat(id) { cur = id; document.body.classList.add('open'); $('#f').hidden = false; drawMsgs(); }
+function closeChat() { cur = null; document.body.classList.remove('open'); }
+function linkify(el, text) {
+  text.split(/(https?:\/\/\S+)/g).forEach((p, i) => {
+    if (i % 2) { const a = E('a', '', p); a.href = p; a.target = '_blank'; a.rel = 'noopener'; el.append(a); } else el.append(p);
+  });
+}
+function drawMsgs() {
+  const c = st.chats.find(x => x.id === cur); if (!c) return;
+  $('#title').textContent = title(c);
+  const box = $('#msgs'); box.textContent = '';
+  c.msgs.forEach(m => {
+    const d = E('div', 'm' + (m.from === st.me ? ' me' : ''));
+    if (c.group && m.from !== st.me) d.append(E('small', '', m.from));
+    if (m.text) { const s = E('span'); linkify(s, m.text); d.append(s); }
+    if (m.file) {
+      const t = m.file.type || '';
+      if (t.startsWith('image/')) { const i = E('img'); i.src = m.file.url; d.append(i); }
+      else if (t.startsWith('video/')) { const v = E('video'); v.src = m.file.url; v.controls = true; d.append(v); }
+      else { const a = E('a', '', '📎 ' + m.file.name); a.href = m.file.url; a.download = m.file.name; d.append(a); }
+    }
+    box.append(d);
+  });
+  box.scrollTop = box.scrollHeight;
+}
+$('#f').onsubmit = e => {
+  e.preventDefault();
+  const text = $('#txt').value.trim(); if (!text) return;
+  S.emit('send', { chat: cur, text }); $('#txt').value = '';
+};
+$('#file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (f.size > 1e7) return alert('Arquivo grande demais (máximo 10 MB).');
+  S.emit('send', { chat: cur, text: '', file: { name: f.name, type: f.type, data: await f.arrayBuffer() } });
+};
+function addContact() {
+  const n = prompt('Nome de usuário do seu contato:'); if (!n) return;
+  S.emit('addContact', n, (err, id) => err ? alert(err) : openChat(id));
+}
+function newGroup() {
+  const name = prompt('Nome do grupo:'); if (!name) return;
+  const m = prompt('Contatos do grupo, separados por vírgula.\nSeus contatos: ' + (st.contacts.join(', ') || '(nenhum ainda)')); if (!m) return;
+  S.emit('newGroup', { name, members: m.split(',').map(x => x.trim().toLowerCase()) }, (err, id) => err ? alert(err) : openChat(id));
+}
+$('#p').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
+const tk = localStorage.getItem('tk'); if (tk) start(tk);
+</script>
+</body>
+</html>
